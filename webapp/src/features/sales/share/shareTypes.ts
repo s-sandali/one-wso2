@@ -26,7 +26,7 @@ export interface ShareLink {
   id: number;
   /** The link to send the customer. */
   url: string;
-  /** The recording parts it covers (meet-app part ids). */
+  /** The recording parts it covers (recording part IDs). */
   recordingIds: number[];
   includeTranscript: boolean;
   includeSmartNotes: boolean;

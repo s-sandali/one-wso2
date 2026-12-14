@@ -26,7 +26,7 @@ const LINK: ShareLink = {
   recordingIds: [11],
   includeTranscript: true,
   includeSmartNotes: false,
-  expiresAt: "2026-12-09T18:29:59Z",
+  expiresAt: "2099-12-09T18:29:59Z",
   createdBy: "am@example.com",
   createdAt: "2026-11-25T10:00:00Z",
 };
@@ -66,7 +66,12 @@ describe("ShareExternallyTab", () => {
 
     const smartNotes = screen.getByRole("checkbox", { name: "Smart notes" });
     expect(smartNotes).toBeDisabled();
-    expect(screen.getByRole("checkbox", { name: "Transcript" })).toBeChecked();
+    // Off until chosen: once shared, the transcript is readable by anyone with the link.
+    const transcript = screen.getByRole("checkbox", { name: "Transcript" });
+    expect(transcript).not.toBeChecked();
+    expect(screen.queryByText(/Anyone with the link can read these/)).not.toBeInTheDocument();
+    fireEvent.click(transcript);
+    expect(screen.getByText(/Anyone with the link can read these/)).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("checkbox", { name: /Part 2/ }));
     fireEvent.click(screen.getByRole("button", { name: "Create link" }));
@@ -90,7 +95,46 @@ describe("ShareExternallyTab", () => {
     fireEvent.click(screen.getByRole("button", { name: "Create link" }));
     await waitFor(() => expect(create).toHaveBeenCalled());
     expect(create.mock.calls[0][0].expiresInHours).toBe(48);
-    expect(screen.queryByLabelText("Last day")).not.toBeInTheDocument();
+    expect(create.mock.calls[0][0].includeTranscript).toBe(false);
+    expect(create.mock.calls[0][0].includeSmartNotes).toBe(false);
+  });
+
+  it("says the link was not copied when the browser refuses", async () => {
+    writeText.mockRejectedValueOnce(new Error("not allowed"));
+    render(<ShareExternallyTab meetingId={7} shares={TWO_PARTS} />);
+    fireEvent.click(screen.getByRole("button", { name: "Create link" }));
+    expect(await screen.findByText(/Link created. Copy it below/)).toBeInTheDocument();
+    expect(screen.queryByText(/Link created and copied/)).not.toBeInTheDocument();
+    expect(screen.getByText("https://share.example.com/s/new")).toBeInTheDocument();
+    expect(showError).toHaveBeenCalledWith("The link could not be copied. Select it and copy it instead.");
+  });
+
+  it("shows why a link could not be made", async () => {
+    create.mockRejectedValueOnce(new Error("Sharing is not set up"));
+    render(<ShareExternallyTab meetingId={7} shares={TWO_PARTS} />);
+    fireEvent.click(screen.getByRole("button", { name: "Create link" }));
+    await waitFor(() => expect(showError).toHaveBeenCalledTimes(1));
+    expect(writeText).not.toHaveBeenCalled();
+    expect(screen.queryByText(/Link created/)).not.toBeInTheDocument();
+  });
+
+  it("explains a call with no recording to share", () => {
+    render(<ShareExternallyTab meetingId={7} shares={{ ...TWO_PARTS, recordings: [] }} />);
+    expect(screen.getByText("This call has no recording to share yet.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Create link" })).toBeDisabled();
+  });
+
+  it("leaves out links that have expired", () => {
+    const expired = { ...LINK, id: 9, url: "https://share.example.com/s/old", expiresAt: "2020-01-01T00:00:00Z" };
+    render(<ShareExternallyTab meetingId={7} shares={{ ...TWO_PARTS, links: [expired, LINK] }} />);
+    expect(screen.queryByText(expired.url)).not.toBeInTheDocument();
+    expect(screen.getByText(LINK.url)).toBeInTheDocument();
+  });
+
+  it("says when the links could not be refreshed, and keeps showing them", () => {
+    render(<ShareExternallyTab meetingId={7} shares={{ ...TWO_PARTS, links: [LINK] }} refreshError={new Error("x")} />);
+    expect(screen.getByText(/The links could not be refreshed/)).toBeInTheDocument();
+    expect(screen.getByText(LINK.url)).toBeInTheDocument();
   });
 
   it("sends no parts when every part is chosen, meaning the whole recording", async () => {
@@ -128,7 +172,20 @@ describe("ShareExternallyTab", () => {
     expect(turnOff).not.toHaveBeenCalled();
     fireEvent.click(within(row).getByRole("button", { name: "Turn off now" }));
     await waitFor(() => expect(turnOff).toHaveBeenCalledWith(5));
-    expect(showSuccess).toHaveBeenCalledWith("Link turned off. It no longer works.");
+    expect(showSuccess).toHaveBeenCalledWith(
+      "Link turned off. Nobody can open it now; anyone already watching loses access within 15 minutes.",
+    );
+  });
+
+  it("keeps a link's buttons when turning it off fails", async () => {
+    turnOff.mockRejectedValueOnce(new Error("Request failed"));
+    render(<ShareExternallyTab meetingId={7} shares={{ ...TWO_PARTS, links: [LINK] }} />);
+    const row = screen.getByText(LINK.url).closest("div.MuiPaper-root") as HTMLElement;
+    fireEvent.click(within(row).getByRole("button", { name: "Turn off" }));
+    fireEvent.click(within(row).getByRole("button", { name: "Turn off now" }));
+    await waitFor(() => expect(showError).toHaveBeenCalledTimes(1));
+    expect(showSuccess).not.toHaveBeenCalled();
+    expect(within(row).getByRole("button", { name: "Turn off now" })).toBeEnabled();
   });
 
   it("says when there are no links yet", () => {

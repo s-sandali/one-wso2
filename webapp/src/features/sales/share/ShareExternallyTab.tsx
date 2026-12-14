@@ -14,7 +14,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   Alert,
   Box,
@@ -49,25 +49,47 @@ import { useCreateShare, useTurnOffShare } from "./useShares";
  * until it expires; nobody's viewing is recorded. The page only shows the tab to someone
  * echo-backend lets share the call, and echo-backend checks again on every request.
  */
-export default function ShareExternallyTab({ meetingId, shares }: { meetingId: number; shares: CallShares }) {
+export default function ShareExternallyTab({
+  meetingId,
+  shares,
+  refreshError,
+}: {
+  meetingId: number;
+  shares: CallShares;
+  /** Set when the list could not be read again; the last answer is still shown. */
+  refreshError?: unknown;
+}) {
   const { showSuccess, showError } = useNotifications();
   const create = useCreateShare(meetingId);
   const turnOff = useTurnOffShare(meetingId);
 
   const [picked, setPicked] = useState<number[]>(() => shares.recordings.map((r) => r.id));
-  const [includeTranscript, setIncludeTranscript] = useState(shares.hasTranscript);
-  const [includeSmartNotes, setIncludeSmartNotes] = useState(shares.hasSmartNotes);
+  // Off until the AM chooses them: once shared, both are readable by anyone with the link.
+  const [includeTranscript, setIncludeTranscript] = useState(false);
+  const [includeSmartNotes, setIncludeSmartNotes] = useState(false);
   const [hours, setHours] = useState<ExpiryHours>(DEFAULT_EXPIRY_HOURS);
-  const [created, setCreated] = useState<ShareLink | null>(null);
+  // The link just made, and whether it reached the clipboard.
+  const [created, setCreated] = useState<{ link: ShareLink; copied: boolean } | null>(null);
 
   const canCreate = picked.length > 0 && !create.isPending;
+  // echo-backend drops expired links, but this list is not read again on its own: the clock
+  // moves every minute, so a link leaves the list once it expires.
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 60_000);
+    return () => window.clearInterval(timer);
+  }, []);
+  const liveLinks = shares.links.filter((link) => new Date(link.expiresAt).getTime() > now);
 
-  const copy = async (url: string) => {
+  /** Copies the link; false when the browser refused (no clipboard, or permission lapsed). */
+  const copy = async (url: string): Promise<boolean> => {
     try {
       await navigator.clipboard.writeText(url);
       showSuccess("Link copied.");
+      return true;
     } catch {
       showError("The link could not be copied. Select it and copy it instead.");
+      return false;
     }
   };
 
@@ -79,8 +101,9 @@ export default function ShareExternallyTab({ meetingId, shares }: { meetingId: n
         includeSmartNotes,
         expiresInHours: hours,
       });
-      setCreated(link);
-      await copy(link.url);
+      setCreated({ link, copied: false });
+      const copied = await copy(link.url);
+      setCreated({ link, copied });
     } catch (error: unknown) {
       showError(describeError(error));
     }
@@ -89,6 +112,10 @@ export default function ShareExternallyTab({ meetingId, shares }: { meetingId: n
   return (
     <Box sx={{ maxHeight: "60vh", overflowY: "auto", pr: 1 }}>
       <Stack spacing={2.5}>
+        {refreshError != null && (
+          <Alert severity="warning">The links could not be refreshed: {describeError(refreshError)}</Alert>
+        )}
+
         <Box>
           <Typography variant="subtitle2" sx={{ mb: 0.5 }}>
             New link
@@ -98,6 +125,12 @@ export default function ShareExternallyTab({ meetingId, shares }: { meetingId: n
             emailed: copy the link and send it to the customer yourself.
           </Typography>
         </Box>
+
+        {shares.recordings.length === 0 && (
+          <Typography variant="body2" color="text.secondary">
+            This call has no recording to share yet.
+          </Typography>
+        )}
 
         {shares.recordings.length > 1 && (
           <Box>
@@ -161,6 +194,12 @@ export default function ShareExternallyTab({ meetingId, shares }: { meetingId: n
               }
             />
           </Stack>
+          {(includeTranscript || includeSmartNotes) && (
+            <Typography variant="caption" color="warning.main" display="block" sx={{ mt: 0.5 }}>
+              Anyone with the link can read these, not only watch. Check them for anything the
+              customer should not see before sending the link.
+            </Typography>
+          )}
         </Box>
 
         <Box>
@@ -191,8 +230,10 @@ export default function ShareExternallyTab({ meetingId, shares }: { meetingId: n
 
         {created && (
           <Alert severity="success" onClose={() => setCreated(null)}>
-            Link created and copied. Send it to the customer.
-            <LinkField url={created.url} onCopy={() => void copy(created.url)} />
+            {created.copied
+              ? "Link created and copied. Send it to the customer."
+              : "Link created. Copy it below and send it to the customer."}
+            <LinkField url={created.link.url} onCopy={() => void copy(created.link.url)} />
           </Alert>
         )}
 
@@ -202,24 +243,25 @@ export default function ShareExternallyTab({ meetingId, shares }: { meetingId: n
           <Typography variant="subtitle2" sx={{ mb: 1 }}>
             Links
           </Typography>
-          {shares.links.length === 0 ? (
+          {liveLinks.length === 0 ? (
             <Typography variant="body2" color="text.secondary">
               No links yet.
             </Typography>
           ) : (
             <Stack spacing={1.5}>
-              {shares.links.map((link) => (
+              {liveLinks.map((link) => (
                 <LinkRow
                   key={link.id}
                   link={link}
                   recordings={shares.recordings}
                   onCopy={() => void copy(link.url)}
-                  turningOff={turnOff.isPending && turnOff.variables === link.id}
                   onTurnOff={async () => {
                     try {
                       await turnOff.mutateAsync(link.id);
-                      if (created?.id === link.id) setCreated(null);
-                      showSuccess("Link turned off. It no longer works.");
+                      setCreated((now) => (now?.link.id === link.id ? null : now));
+                      showSuccess(
+                        "Link turned off. Nobody can open it now; anyone already watching loses access within 15 minutes.",
+                      );
                     } catch (error: unknown) {
                       showError(describeError(error));
                     }
@@ -260,16 +302,24 @@ function LinkRow({
   recordings,
   onCopy,
   onTurnOff,
-  turningOff,
 }: {
   link: ShareLink;
   recordings: MeetingPart[];
   onCopy: () => void;
-  onTurnOff: () => void;
-  turningOff: boolean;
+  onTurnOff: () => Promise<void>;
 }) {
   // Turning off cannot be undone, so it takes a second click.
   const [confirming, setConfirming] = useState(false);
+  // Per row, so turning off a second link does not re-enable the first one's buttons.
+  const [turningOff, setTurningOff] = useState(false);
+  const turnOffNow = async () => {
+    setTurningOff(true);
+    try {
+      await onTurnOff();
+    } finally {
+      setTurningOff(false);
+    }
+  };
   const parts =
     recordings.length <= 1 || link.recordingIds.length === recordings.length
       ? "Whole recording"
@@ -295,7 +345,7 @@ function LinkRow({
             <Button size="small" onClick={() => setConfirming(false)} disabled={turningOff}>
               Keep
             </Button>
-            <Button size="small" color="error" variant="contained" onClick={onTurnOff} disabled={turningOff}>
+            <Button size="small" color="error" variant="contained" onClick={() => void turnOffNow()} disabled={turningOff}>
               {turningOff ? "Turning off…" : "Turn off now"}
             </Button>
           </Stack>
