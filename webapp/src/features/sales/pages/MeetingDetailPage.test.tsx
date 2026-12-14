@@ -154,13 +154,13 @@ beforeEach(() => {
 const part = (id: number): Part => ({ id, startTime: null, endTime: null, state: "ATTACHED" });
 
 describe("MeetingDetailPage tabs", () => {
-  it("shows Share externally only to someone allowed to share, last", () => {
+  it("hides Share externally from someone not allowed to share", () => {
     renderAt("/sales/meetings/7?tab=share");
     expect(screen.queryByRole("tab", { name: "Share externally" })).not.toBeInTheDocument();
     expect(screen.getByRole("tab", { name: "Summary" })).toHaveAttribute("aria-selected", "true");
   });
 
-  it("opens Share externally for someone allowed to share", () => {
+  it("opens Share externally, as the last tab, for someone allowed to share", () => {
     sharing.allowed = true;
     try {
       renderAt("/sales/meetings/7?tab=share");

@@ -189,8 +189,9 @@ export default function MeetingDetailPage() {
   const call = useCallMeddpicc(meeting);
   // Share externally: echo-backend answers only someone allowed to share this call (its host,
   // the Opportunity's or Account's owner, or a sales admin), so the tab shows only on an answer.
+  // Data, not isSuccess: a failed refresh after making a link keeps the last answer, and the tab.
   const shares = useCallShares(meeting ? meeting.meetingId : null);
-  const canShare = shares.isSuccess;
+  const canShare = shares.data !== undefined;
   // Analyse again, from the MEDDPICC tab, for an admin or the call's host, as far as this
   // app can tell. The backend also lets the Opportunity owner in, and is the one that decides.
   const gate = useSalesGate();
@@ -310,6 +311,9 @@ export default function MeetingDetailPage() {
                 value={tab}
                 // Chosen from the tab bar, not from a circle: no Letter to mark.
                 onChange={(_, next: MeetingTab) => show(next)}
+                // Scrolls on a narrow screen, so the last tab (Share externally) stays reachable.
+                variant="scrollable"
+                scrollButtons="auto"
                 // Styled like the deal page's tabs, so the two Echo screens read as one product.
                 sx={{
                   mb: 2,
@@ -410,7 +414,13 @@ export default function MeetingDetailPage() {
               )}
 
               {tab === "share" && shares.data && (
-                <ShareExternallyTab meetingId={meeting.meetingId} shares={shares.data} />
+                // Keyed by call: going Back from one call's tab to another's starts clean.
+                <ShareExternallyTab
+                  key={meeting.meetingId}
+                  meetingId={meeting.meetingId}
+                  shares={shares.data}
+                  refreshError={shares.isRefetchError ? shares.error : null}
+                />
               )}
 
               {tab === "transcript" && (
