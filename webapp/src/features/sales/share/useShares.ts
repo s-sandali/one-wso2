@@ -55,12 +55,21 @@ export function useCreateShare(meetingId: number) {
   });
 }
 
-/** DELETE /meetings/{id}/shares/{shareId}: the link stops working at once. */
+/**
+ * DELETE /meetings/{id}/shares/{shareId}: nobody can open the link after this. A 404 means it
+ * is already off (turned off elsewhere, or expired), which is what was asked for.
+ */
 export function useTurnOffShare(meetingId: number) {
   const qc = useQueryClient();
   const getAccessToken = useAccessToken();
   return useMutation<void, Error, number>({
-    mutationFn: async (shareId) => authedDelete(echoServiceUrls.share(meetingId, shareId), await getAccessToken()),
+    mutationFn: async (shareId) => {
+      try {
+        await authedDelete(echoServiceUrls.share(meetingId, shareId), await getAccessToken());
+      } catch (error: unknown) {
+        if (!(error instanceof HttpError && error.status === 404)) throw error;
+      }
+    },
     onSuccess: () => qc.invalidateQueries({ queryKey: ["echo-shares", meetingId] }),
   });
 }
